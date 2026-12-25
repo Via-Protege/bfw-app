@@ -6,3 +6,7 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Local SQLite database (contains accounts and session tokens)
+data/*.db
+data/*.db-*
