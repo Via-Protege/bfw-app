@@ -37,7 +37,7 @@ interface RiderViewProps {
   receipts: TransactionItem[];
   stopParam: string | null;
   onClearStopParam: () => void;
-  onSignedIn: (token: string) => Promise<void>;
+  onSignedIn: () => Promise<void>;
   onRefreshRiderData: () => Promise<void>;
   onOpenReceipt: (receiptId: string) => void;
   onTestPayloadInScanner: (payload: string) => void;
@@ -119,11 +119,11 @@ export const RiderView: React.FC<RiderViewProps> = ({
     setAuthError(null);
     setSigningIn(true);
     try {
-      const res = await api<{ ok: boolean; session_token: string }>('/api/session', {
+      await api<{ ok: boolean }>('/api/session', {
         method: 'POST',
         body: JSON.stringify({ email: targetEmail }),
       });
-      await onSignedIn(res.session_token);
+      await onSignedIn();
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Sign-in failed');
     } finally {

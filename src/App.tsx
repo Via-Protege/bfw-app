@@ -11,7 +11,7 @@
  */
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { api, clearSessionToken, setSessionToken } from './api';
+import { api, clearSessionToken } from './api';
 import { DashboardView } from './components/DashboardView';
 import { ReceiptView } from './components/ReceiptView';
 import { RiderView } from './components/RiderView';
@@ -128,8 +128,8 @@ export function App() {
   );
 
   const handleSignedIn = useCallback(
-    async (token: string) => {
-      setSessionToken(token);
+    async () => {
+      // The session lives in the HttpOnly cookie set by /api/session.
       await refreshRiderData();
       setAnalyticsRefresh((n) => n + 1);
     },

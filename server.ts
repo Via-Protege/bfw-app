@@ -98,9 +98,13 @@ function getCurrentAccount(req: Request): AccountRow | null {
 }
 
 /**
- * Light CSRF protection for cookie-authenticated mutations:
- * passes if Authorization: Bearer is used, or X-Requested-With is set,
- * or Origin matches Host / X-Forwarded-Host.
+ * CSRF protection for cookie-authenticated mutations. The session cookie is
+ * SameSite=None on HTTPS, so the browser sends it on cross-site requests:
+ *   - a Bearer token (not sent automatically by browsers) passes;
+ *   - an Origin header must match Host / X-Forwarded-Host;
+ *   - with no Origin, the app's X-Requested-With header is required
+ *     (a cross-site page can't add it without a CORS preflight, which this
+ *     server never approves).
  */
 function verifyMutationOrigin(req: Request, res: Response, next: NextFunction): void {
   if (req.headers.authorization?.startsWith('Bearer ')) {
@@ -111,16 +115,11 @@ function verifyMutationOrigin(req: Request, res: Response, next: NextFunction): 
     next();
     return;
   }
-  if (req.headers['x-requested-with']) {
-    next();
-    return;
-  }
   const origin = req.headers.origin;
-  const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
-  if (origin && host) {
+  if (origin) {
+    const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
     try {
-      const originHost = new URL(origin).host;
-      if (originHost === host.split(',')[0].trim()) {
+      if (host && new URL(origin).host === host.split(',')[0].trim()) {
         next();
         return;
       }
@@ -130,7 +129,34 @@ function verifyMutationOrigin(req: Request, res: Response, next: NextFunction): 
     res.status(403).json({ detail: 'Cross-site request blocked' });
     return;
   }
-  next();
+  if (req.headers['x-requested-with']) {
+    next();
+    return;
+  }
+  res.status(403).json({ detail: 'Cross-site request blocked' });
+}
+
+/** Simple per-IP fixed-window rate limiter (in-memory, per process). */
+function rateLimit(name: string, max: number, windowMs: number) {
+  const hits = new Map<string, { count: number; resetAt: number }>();
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const now = Date.now();
+    if (hits.size > 10_000) {
+      for (const [key, entry] of hits) if (entry.resetAt <= now) hits.delete(key);
+    }
+    const key = req.ip || 'unknown';
+    const entry = hits.get(key);
+    if (!entry || entry.resetAt <= now) {
+      hits.set(key, { count: 1, resetAt: now + windowMs });
+    } else if (entry.count >= max) {
+      res.setHeader('Retry-After', String(Math.ceil((entry.resetAt - now) / 1000)));
+      res.status(429).json({ detail: `Too many ${name} requests. Please wait a moment.` });
+      return;
+    } else {
+      entry.count += 1;
+    }
+    next();
+  };
 }
 
 /**
@@ -187,6 +213,17 @@ async function startServer(): Promise<void> {
   app.use(express.json({ limit: '256kb' }));
   app.use(cookieParser());
 
+  // Security headers on every response. Framing and CSP are left out so the
+  // app still works inside the AI Studio preview and the Vite dev server.
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Permissions-Policy', 'camera=(self), geolocation=(), microphone=()');
+    next();
+  });
+  app.use('/api/session', rateLimit('sign-in', 10, 60_000));
+  app.use('/api/admin', rateLimit('admin', 30, 60_000));
+
   // -------------------------------------------------------------------------
   // Health & API docs
   // -------------------------------------------------------------------------
@@ -221,7 +258,7 @@ async function startServer(): Promise<void> {
   // -------------------------------------------------------------------------
   // Session / Account
   // -------------------------------------------------------------------------
-  app.post('/api/session', (req, res) => {
+  app.post('/api/session', verifyMutationOrigin, (req, res) => {
     if (!DEMO_AUTH_ENABLED) {
       res.status(403).json({ detail: 'Demo sign-in is turned off on this server.' });
       return;
@@ -267,7 +304,6 @@ async function startServer(): Promise<void> {
 
     res.json({
       ok: true,
-      session_token: token,
       email: acct.email,
       wallet_cents: acct.wallet_cents,
     });
@@ -534,7 +570,7 @@ async function startServer(): Promise<void> {
     res.json({ tickets });
   });
 
-  app.post('/api/tickets/expire-sweep', (_req, res) => {
+  app.post('/api/tickets/expire-sweep', verifyMutationOrigin, (_req, res) => {
     const db = getDb();
     const info = db
       .prepare(
