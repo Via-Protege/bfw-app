@@ -23,7 +23,7 @@ import {
 } from 'chart.js';
 import { Bar, Doughnut, Line } from 'react-chartjs-2';
 import { Download, RefreshCw } from 'lucide-react';
-import { api, formatMoney, formatTimestamp } from '../api';
+import { api, ApiError, formatMoney, formatTimestamp } from '../api';
 import type { AnalyticsResponse } from '../types';
 
 ChartJS.register(
@@ -37,6 +37,28 @@ ChartJS.register(
   Tooltip,
   Legend,
 );
+
+// Staff admin token (BFT_ADMIN_TOKEN). Kept in memory only, like the session
+// token, and sent as the X-Admin-Token header on admin requests.
+let memoryAdminToken: string | null = null;
+
+function adminToken(): string {
+  if (!memoryAdminToken) {
+    memoryAdminToken = (window.prompt('Enter the agency admin token:') || '').trim() || null;
+  }
+  return memoryAdminToken ?? '';
+}
+
+async function adminApi<T>(path: string): Promise<T> {
+  try {
+    return await api<T>(path, { headers: { 'X-Admin-Token': adminToken() } });
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+      memoryAdminToken = null;
+    }
+    throw err;
+  }
+}
 
 interface DashboardViewProps {
   refreshSignal: number;
@@ -52,7 +74,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ refreshSignal }) =
     setLoading(true);
     setError(null);
     try {
-      const res = await api<AnalyticsResponse>(`/api/admin/analytics?days=${selectedDays}`);
+      const res = await adminApi<AnalyticsResponse>(`/api/admin/analytics?days=${selectedDays}`);
       setData(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load analytics');
@@ -60,6 +82,29 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ refreshSignal }) =
       setLoading(false);
     }
   }, []);
+
+  const exportCsv = useCallback(async () => {
+    setError(null);
+    try {
+      const res = await fetch(`/api/admin/export.csv?days=${days}`, {
+        credentials: 'include',
+        headers: { 'X-Admin-Token': adminToken() },
+      });
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403) memoryAdminToken = null;
+        const body = await res.json().catch(() => ({}));
+        throw new Error(typeof body?.detail === 'string' ? body.detail : 'Export failed');
+      }
+      const url = URL.createObjectURL(await res.blob());
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'bft-transactions.csv';
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Export failed');
+    }
+  }, [days]);
 
   useEffect(() => {
     void loadAnalytics(days);
@@ -114,14 +159,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ refreshSignal }) =
             Refresh
           </button>
 
-          <a
-            href={`/api/admin/export.csv?days=${days}`}
-            download="bft-transactions.csv"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[var(--blue)] hover:bg-[var(--blue-dark)] text-white rounded-lg transition-colors whitespace-nowrap shrink-0"
+          <button
+            type="button"
+            onClick={() => void exportCsv()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[var(--blue)] hover:bg-[var(--blue-dark)] text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             Export CSV
-          </a>
+          </button>
         </div>
       </div>
 

@@ -130,6 +130,33 @@ function verifyMutationOrigin(req: Request, res: Response, next: NextFunction): 
   next();
 }
 
+/**
+ * Admin gate for /api/admin/*: requires the shared staff token from
+ * BFT_ADMIN_TOKEN, sent as the X-Admin-Token header. If the variable is not
+ * set (or is too short), admin endpoints stay closed.
+ */
+const ADMIN_TOKEN = (process.env.BFT_ADMIN_TOKEN ?? '').trim();
+
+function requireAdmin(req: Request, res: Response, next: NextFunction): void {
+  if (ADMIN_TOKEN.length < 16) {
+    res.status(503).json({ detail: 'Admin access is not configured (set BFT_ADMIN_TOKEN).' });
+    return;
+  }
+  const header = req.headers['x-admin-token'];
+  const supplied = typeof header === 'string' ? header.trim() : '';
+  if (!supplied) {
+    res.status(401).json({ detail: 'Admin token required' });
+    return;
+  }
+  const expected = crypto.createHash('sha256').update(ADMIN_TOKEN).digest();
+  const given = crypto.createHash('sha256').update(supplied).digest();
+  if (!crypto.timingSafeEqual(expected, given)) {
+    res.status(403).json({ detail: 'Invalid admin token' });
+    return;
+  }
+  next();
+}
+
 async function qrDataUri(payload: string): Promise<string> {
   return QRCode.toDataURL(payload, {
     errorCorrectionLevel: 'M',
@@ -182,8 +209,8 @@ async function startServer(): Promise<void> {
         'POST /api/validate           - scanner: validate/consume a QR',
         'GET  /api/stop/:code         - stop info (for stop QR posters)',
         'GET  /api/stop/:code/qr      - PNG QR poster for a stop',
-        'GET  /api/admin/analytics    - KPIs + chart datasets (?days=)',
-        'GET  /api/admin/export.csv   - raw CSV export',
+        'GET  /api/admin/analytics    - KPIs + chart datasets (?days=, X-Admin-Token)',
+        'GET  /api/admin/export.csv   - raw CSV export (X-Admin-Token)',
       ],
     });
   });
@@ -751,7 +778,7 @@ async function startServer(): Promise<void> {
   // -------------------------------------------------------------------------
   // Agency Analytics Dashboard & CSV Export
   // -------------------------------------------------------------------------
-  app.get('/api/admin/analytics', (req, res) => {
+  app.get('/api/admin/analytics', requireAdmin, (req, res) => {
     const parsedDays = Number(req.query.days ?? 30);
     const days = Number.isInteger(parsedDays) && parsedDays >= 1 && parsedDays <= 365 ? parsedDays : 30;
     const since = new Date(Date.now() - days * 86400 * 1000).toISOString();
@@ -869,7 +896,7 @@ async function startServer(): Promise<void> {
     });
   });
 
-  app.get('/api/admin/export.csv', (req, res) => {
+  app.get('/api/admin/export.csv', requireAdmin, (req, res) => {
     const parsedDays = Number(req.query.days ?? 90);
     const days = Number.isInteger(parsedDays) && parsedDays >= 1 && parsedDays <= 365 ? parsedDays : 90;
     const since = new Date(Date.now() - days * 86400 * 1000).toISOString();
