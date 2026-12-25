@@ -32,6 +32,9 @@ const PORT = Number(process.env.PORT) || 3000;
 const SESSION_COOKIE = 'bft_session';
 const SESSION_DAYS = 30;
 const IS_PROD = process.env.NODE_ENV === 'production';
+// Email-only demo sign-in is off unless BFT_DEMO_AUTH=1. It has no password
+// or email check, so only turn it on for local demos and evaluation.
+const DEMO_AUTH_ENABLED = process.env.BFT_DEMO_AUTH === '1';
 
 interface AccountRow {
   id: number;
@@ -196,7 +199,7 @@ async function startServer(): Promise<void> {
       title: 'BFT QR Fare Payment API',
       version: '1.0.0',
       endpoints: [
-        'POST /api/session            - sign in (email-only demo auth)',
+        'POST /api/session            - sign in (email-only demo auth, needs BFT_DEMO_AUTH=1)',
         'POST /api/logout             - end session',
         'GET  /api/me                 - current account + wallet',
         'GET  /api/catalog            - fare products + routes + stops',
@@ -219,6 +222,10 @@ async function startServer(): Promise<void> {
   // Session / Account
   // -------------------------------------------------------------------------
   app.post('/api/session', (req, res) => {
+    if (!DEMO_AUTH_ENABLED) {
+      res.status(403).json({ detail: 'Demo sign-in is turned off on this server.' });
+      return;
+    }
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       res.status(400).json({ detail: 'Please enter a valid email address.' });
